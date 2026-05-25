@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 # IoT Monitoring Platform - Capstone Project
 
 A comprehensive production-grade IoT monitoring platform demonstrating end-to-end DevOps practices.
