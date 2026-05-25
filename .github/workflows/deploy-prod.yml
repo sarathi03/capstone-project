@@ -1,0 +1,200 @@
+name: Deploy to Production
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'kubernetes/**'
+      - 'terraform/**'
+      - '.github/workflows/deploy-prod.yml'
+  workflow_dispatch:
+
+env:
+  AWS_REGION: us-east-1
+  EKS_CLUSTER_NAME: iot-platform-prod
+  KUBE_NAMESPACE: iot-platform
+
+jobs:
+  deploy-infrastructure:
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Set up Terraform
+        uses: hashicorp/setup-terraform@v2
+        with:
+          terraform_version: 1.5.0
+
+      - name: Terraform Format Check
+        run: terraform fmt -check -recursive terraform/
+
+      - name: Terraform Validate
+        run: terraform -chdir=terraform validate
+
+      - name: Terraform Plan
+        run: |
+          terraform -chdir=terraform/environments/prod plan \
+            -out=tfplan \
+            -var-file=terraform.tfvars
+
+      - name: Terraform Apply
+        run: |
+          terraform -chdir=terraform/environments/prod apply tfplan
+
+      - name: Output Terraform Values
+        id: tf-output
+        run: |
+          terraform -chdir=terraform/environments/prod output -json > tf-output.json
+          cat tf-output.json
+
+      - name: Upload Terraform Output
+        uses: actions/upload-artifact@v3
+        with:
+          name: terraform-output
+          path: tf-output.json
+
+  deploy-kubernetes:
+    needs: deploy-infrastructure
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      id-token: write
+      contents: read
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig
+        run: |
+          aws eks update-kubeconfig \
+            --region ${{ env.AWS_REGION }} \
+            --name ${{ env.EKS_CLUSTER_NAME }}
+
+      - name: Verify cluster access
+        run: kubectl cluster-info
+
+      - name: Create namespace
+        run: |
+          kubectl create namespace ${{ env.KUBE_NAMESPACE }} --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Apply ConfigMaps
+        run: |
+          kubectl apply -f kubernetes/base/configmap.yaml
+
+      - name: Apply Secrets
+        run: |
+          kubectl apply -f kubernetes/base/secret.yaml
+
+      - name: Apply PVCs
+        run: |
+          kubectl apply -f kubernetes/base/pvc.yaml
+
+      - name: Apply Deployments
+        run: |
+          kubectl apply -f kubernetes/base/deployment.yaml
+
+      - name: Apply Services
+        run: |
+          kubectl apply -f kubernetes/base/service.yaml
+
+      - name: Apply Network Policies
+        run: |
+          kubectl apply -f kubernetes/base/network-policy.yaml
+
+      - name: Apply RBAC
+        run: |
+          kubectl apply -f kubernetes/base/rbac.yaml
+
+      - name: Apply Ingress
+        run: |
+          kubectl apply -f kubernetes/base/ingress.yaml
+
+      - name: Apply HPA
+        run: |
+          kubectl apply -f kubernetes/base/hpa.yaml
+
+      - name: Wait for rollout
+        run: |
+          kubectl rollout status deployment/api-backend \
+            -n ${{ env.KUBE_NAMESPACE }} \
+            --timeout=5m
+
+      - name: Verify deployment
+        run: |
+          kubectl get deployments -n ${{ env.KUBE_NAMESPACE }}
+          kubectl get pods -n ${{ env.KUBE_NAMESPACE }}
+          kubectl get svc -n ${{ env.KUBE_NAMESPACE }}
+
+  post-deployment-checks:
+    needs: deploy-kubernetes
+    runs-on: ubuntu-latest
+    environment: production
+
+    steps:
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v2
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Update kubeconfig
+        run: |
+          aws eks update-kubeconfig \
+            --region ${{ env.AWS_REGION }} \
+            --name ${{ env.EKS_CLUSTER_NAME }}
+
+      - name: Health check
+        run: |
+          POD_NAME=$(kubectl get pod -n ${{ env.KUBE_NAMESPACE }} \
+            -l app=api-backend -o jsonpath='{.items[0].metadata.name}')
+
+          kubectl port-forward -n ${{ env.KUBE_NAMESPACE }} $POD_NAME:8000:8000 &
+          sleep 5
+
+          curl -s http://localhost:8000/health | jq .
+
+      - name: Check logs
+        if: always()
+        run: |
+          kubectl logs -n ${{ env.KUBE_NAMESPACE }} \
+            -l app=api-backend \
+            --tail=50
+
+      - name: Slack notification
+        if: always()
+        uses: slackapi/slack-github-action@v1.24.0
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK }}
+          payload: |
+            {
+              "text": "Production deployment ${{ job.status }}",
+              "blocks": [
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*Production Deployment*\nStatus: ${{ job.status }}\nRef: ${{ github.ref }}\nAuthor: ${{ github.actor }}"
+                  }
+                }
+              ]
+            }

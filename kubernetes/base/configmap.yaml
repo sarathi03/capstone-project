@@ -1,0 +1,119 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api-config
+  namespace: iot-platform
+data:
+  mqtt-broker: mosquitto.iot-platform.svc.cluster.local
+  mqtt-port: "1883"
+  redis-host: redis.iot-platform.svc.cluster.local
+  redis-port: "6379"
+  postgres-host: postgresql.iot-platform.svc.cluster.local
+  postgres-port: "5432"
+  postgres-db: iot_platform
+  api-port: "8000"
+  api-host: "0.0.0.0"
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: db-init-scripts
+  namespace: iot-platform
+data:
+  init.sql: |
+    -- Create tables for IoT platform
+
+    CREATE TABLE IF NOT EXISTS devices (
+        id SERIAL PRIMARY KEY,
+        name VARCHAR(255) NOT NULL,
+        device_type VARCHAR(100) NOT NULL,
+        location VARCHAR(255),
+        status VARCHAR(50) DEFAULT 'active',
+        description VARCHAR(500),
+        mac_address VARCHAR(17) UNIQUE,
+        last_seen TIMESTAMP,
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX idx_devices_status ON devices(status);
+    CREATE INDEX idx_devices_type ON devices(device_type);
+    CREATE INDEX idx_devices_name ON devices(name);
+
+    CREATE TABLE IF NOT EXISTS metrics (
+        id SERIAL PRIMARY KEY,
+        device_id INTEGER REFERENCES devices(id) ON DELETE CASCADE,
+        metric_type VARCHAR(100) NOT NULL,
+        value FLOAT NOT NULL,
+        unit VARCHAR(50),
+        timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX idx_metrics_device ON metrics(device_id);
+    CREATE INDEX idx_metrics_type ON metrics(metric_type);
+    CREATE INDEX idx_metrics_time ON metrics(timestamp);
+    CREATE INDEX idx_metrics_device_time ON metrics(device_id, timestamp);
+
+    CREATE TABLE IF NOT EXISTS alerts (
+        id SERIAL PRIMARY KEY,
+        device_id INTEGER REFERENCES devices(id) ON DELETE CASCADE,
+        alert_type VARCHAR(100) NOT NULL,
+        severity VARCHAR(50) DEFAULT 'info',
+        message VARCHAR(500) NOT NULL,
+        acknowledged BOOLEAN DEFAULT FALSE,
+        acknowledged_at TIMESTAMP,
+        acknowledged_by VARCHAR(255),
+        created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX idx_alerts_device ON alerts(device_id);
+    CREATE INDEX idx_alerts_severity ON alerts(severity);
+    CREATE INDEX idx_alerts_acknowledged ON alerts(acknowledged);
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+        id SERIAL PRIMARY KEY,
+        action VARCHAR(255) NOT NULL,
+        resource_type VARCHAR(100) NOT NULL,
+        resource_id INTEGER,
+        username VARCHAR(255),
+        status VARCHAR(50),
+        details VARCHAR(1000),
+        timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE INDEX idx_audit_timestamp ON audit_logs(timestamp);
+    CREATE INDEX idx_audit_action ON audit_logs(action);
+
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  namespace: iot-platform
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: 15s
+      evaluation_interval: 15s
+
+    scrape_configs:
+      - job_name: 'kubernetes-pods'
+        kubernetes_sd_configs:
+          - role: pod
+            namespaces:
+              names:
+                - iot-platform
+        relabel_configs:
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+            action: keep
+            regex: true
+          - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+            action: replace
+            target_label: __metrics_path__
+            regex: (.+)
+          - source_labels: [__address__, __meta_kubernetes_pod_annotation_prometheus_io_port]
+            action: replace
+            regex: ([^:]+)(?::\d+)?;(\d+)
+            replacement: $1:$2
+            target_label: __address__

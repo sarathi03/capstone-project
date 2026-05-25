@@ -1,0 +1,52 @@
+# FastAPI and web framework
+fastapi==0.104.1
+uvicorn[standard]==0.24.0
+pydantic==2.5.0
+pydantic-settings==2.1.0
+
+# Database
+sqlalchemy==2.0.23
+psycopg2-binary==2.9.9
+alembic==1.13.0
+
+# Async support
+httpx==0.25.2
+aiofiles==23.2.1
+
+# Monitoring and observability
+prometheus-client==0.19.0
+python-json-logger==2.0.7
+
+# MQTT support
+paho-mqtt==1.6.1
+
+# Logging and debugging
+python-dotenv==1.0.0
+colorlog==6.8.0
+
+# Testing
+pytest==7.4.3
+pytest-asyncio==0.21.1
+pytest-cov==4.1.0
+httpx==0.25.2
+
+# Code quality
+black==23.12.0
+flake8==6.1.0
+isort==5.13.2
+mypy==1.7.1
+
+# Utils
+python-dateutil==2.8.2
+pytz==2023.3
+
+# Security
+python-jose==3.3.0
+passlib==1.7.4
+python-multipart==0.0.6
+
+# Environment and deployment
+gunicorn==21.2.0
+
+# Serialization
+orjson==3.9.10
